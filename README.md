@@ -2,7 +2,7 @@
 
 为太鼓旧框专门适配的PCS2X2X6Fork, 加入了ASIO支持并修复吞音
 
-面向《太鼓达人14》与 Windows 键盘鼓，加入 ASIO 音频后端、短脉冲锁存与独立输入采集，减少快速连打漏触发和音画排队延迟。
+面向《太鼓达人14》(等) 与 Windows 键盘鼓(例如TaikoCatz)，加入 ASIO 音频后端、短脉冲锁存与独立输入采集，减少快速连打漏触发和音画排队延迟。
 
 - [下载 Windows x64 便携版](https://github.com/TNTfish/pcsx2x6/releases)
 - [使用说明与已知限制](docs/TAIKO_LOW_LATENCY.md)
