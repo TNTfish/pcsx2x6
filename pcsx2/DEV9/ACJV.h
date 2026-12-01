@@ -159,7 +159,10 @@ namespace ACJV {
     void SetMacroState(u32 player, u32 index, bool active); // JVS input macro trigger: fire its switch set for the player
     void SetMacroMask(u32 player, u32 index, u16 mask);     // set a macro's combined switch mask (pushed by InputManager)
     void SetWheelAxis(u32 axis, float value);
-    void SetDrumHit(u32 channel, bool pressed); // Taiko drum sensor -> JVS analog channel (0=off, else above DAI threshold)
+    void QueueDrumHit(u32 channel);
+    void ResetDrumInput();
+    void AdvanceInputFrame();
+    void SetDrumPulseFrames(u32 frames);
     float GetSteer(); // host steering, -1 (full left)...+1 (full right); used by the BG3 drive-board responder (acuart)
     float GetGas();   // host accelerator, 0...1
     float GetBrake(); // host brake, 0...1

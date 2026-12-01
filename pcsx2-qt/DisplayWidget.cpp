@@ -269,9 +269,7 @@ void DisplaySurface::handleKeyInputEvent(QEvent* event)
 				m_keys_pressed_with_modifiers.push_back(key);
 			}
 
-			Host::RunOnCPUThread([key, pressed]() {
-				InputManager::InvokeEvents(InputManager::MakeHostKeyboardKey(key), static_cast<float>(pressed));
-			});
+			InputManager::QueueEvent(InputManager::MakeHostKeyboardKey(key), static_cast<float>(pressed));
 
 			return;
 		}
@@ -291,6 +289,13 @@ bool DisplaySurface::event(QEvent* event)
 {
 	switch (event->type())
 	{
+		case QEvent::FocusIn:
+			InputManager::SetKeyboardCaptureFocus(true);
+			return QWindow::event(event);
+		case QEvent::FocusOut:
+			InputManager::SetKeyboardCaptureFocus(false);
+			InputManager::QueueSourceReset({{.source_type = InputSourceType::Keyboard}});
+			return QWindow::event(event);
 		case QEvent::KeyPress:
 		case QEvent::KeyRelease:
 		{
@@ -483,7 +488,13 @@ bool DisplaySurface::eventFilter(QObject* object, QEvent* event)
 			}
 			return false;
 
+		case QEvent::FocusOut:
+			InputManager::SetKeyboardCaptureFocus(false);
+			InputManager::QueueSourceReset({{.source_type = InputSourceType::Keyboard}});
+			return false;
+
 		case QEvent::FocusIn:
+			InputManager::SetKeyboardCaptureFocus(true);
 			// macOS: When we (the display window) get focus from another window with a toolbar we update to the MainWindow toolbar.
 			// This is because we are a different native window from our MainWindow. So, whenever we get focus, focus our MainWindow.
 			// That way macOS will show the MainWindow toolbar when you click from the debugger / log window to the game.

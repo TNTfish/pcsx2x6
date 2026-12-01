@@ -3,6 +3,7 @@
 
 #include "Input/XInputSource.h"
 #include "Input/InputManager.h"
+#include "DEV9/ACJV.h"
 
 #include "common/Assertions.h"
 #include "common/StringUtil.h"
@@ -13,6 +14,7 @@
 #include "fmt/format.h"
 
 #include <cmath>
+#include <cstring>
 
 static const char* s_axis_setting_names[XInputSource::NUM_AXES] = {
 	"LeftX", // AXIS_LEFTX
@@ -165,6 +167,7 @@ bool XInputSource::Initialize(SettingsInterface& si, std::unique_lock<std::mutex
 	}
 
 	ReloadDevices();
+	m_polling_thread.Start([this] { CaptureStates(); });
 	return true;
 }
 
@@ -206,6 +209,8 @@ bool XInputSource::ReloadDevices()
 
 void XInputSource::Shutdown()
 {
+	m_polling_thread.Stop();
+	m_captured_states.Clear();
 	for (u32 i = 0; i < NUM_CONTROLLERS; i++)
 	{
 		if (m_controllers[i].connected)
@@ -231,43 +236,74 @@ bool XInputSource::IsInitialized()
 
 void XInputSource::PollEvents()
 {
-	for (u32 i = 0; i < NUM_CONTROLLERS; i++)
+	DrainStates(true);
+}
+
+void XInputSource::CaptureStates()
+{
+	const auto now = std::chrono::steady_clock::now();
+	for (u32 index = 0; index < NUM_CONTROLLERS; index++)
 	{
-		const bool was_connected = m_controllers[i].connected;
-		if (!was_connected)
+		if (now < m_next_probe[index])
 			continue;
+		CapturedState state;
+		state.index = index;
+		state.result = m_xinput_get_extended ? m_xinput_get_extended(index, &state.scp) : ERROR_NOT_SUPPORTED;
+		state.extended = state.result == ERROR_SUCCESS;
+		if (!state.extended)
+			state.result = m_xinput_get_state(index, &state.state);
+		m_next_probe[index] = now + ((state.result == ERROR_SUCCESS) ? std::chrono::milliseconds(0) : std::chrono::milliseconds(1000));
 
-		SCP_EXTN new_state_scp;
-		DWORD result = m_xinput_get_extended ? m_xinput_get_extended(i, &new_state_scp) : ERROR_NOT_SUPPORTED;
-		if (result == ERROR_SUCCESS)
+		const CapturedState& previous = m_last_captured_states[index];
+		if (state.result == previous.result && state.extended == previous.extended &&
+			std::memcmp(&state.state, &previous.state, sizeof(state.state)) == 0 &&
+			std::memcmp(&state.scp, &previous.scp, sizeof(state.scp)) == 0)
 		{
-			if (!was_connected)
-				HandleControllerConnection(i);
-
-			CheckForStateChangesSCP(i, new_state_scp);
+			continue;
 		}
-		else
-		{
-			XINPUT_STATE new_state;
-			result = m_xinput_get_state(i, &new_state);
-
-			if (result == ERROR_SUCCESS)
-			{
-				if (!was_connected)
-					HandleControllerConnection(i);
-
-				CheckForStateChanges(i, new_state);
-			}
-			else
-			{
-				if (result != ERROR_DEVICE_NOT_CONNECTED)
-					WARNING_LOG("XInputGetState({}) failed: 0x{:08X} / 0x{:08X}", i, result, GetLastError());
-
-				if (was_connected)
-					HandleControllerDisconnection(i);
-			}
-		}
+		if (m_captured_states.Push(state))
+			m_last_captured_states[index] = state;
 	}
+}
+
+void XInputSource::DrainCapturedEvents()
+{
+	DrainStates(false);
+}
+
+void XInputSource::DrainStates(bool allow_device_changes)
+{
+	const u64 dropped = m_captured_states.GetDroppedEvents();
+	if (dropped != m_seen_dropped_states)
+	{
+		m_seen_dropped_states = dropped;
+		ACJV::ResetDrumInput();
+		WARNING_LOG("XInput capture overflow: {} states dropped", dropped);
+	}
+	CapturedState state;
+	for (u32 count = 0; count < 1024 && m_captured_states.Peek(state); count++)
+	{
+		if (!allow_device_changes && m_controllers[state.index].connected != (state.result == ERROR_SUCCESS))
+			break;
+		m_captured_states.Pop(state);
+		if (state.result != ERROR_SUCCESS)
+		{
+			if (m_controllers[state.index].connected)
+				HandleControllerDisconnection(state.index);
+			continue;
+		}
+		if (!m_controllers[state.index].connected)
+			HandleControllerConnection(state.index);
+		if (state.extended)
+			CheckForStateChangesSCP(state.index, state.scp);
+		else
+			CheckForStateChanges(state.index, state.state);
+	}
+}
+
+void XInputSource::ResetCapturedEvents()
+{
+	m_captured_states.Clear();
 }
 
 std::vector<std::pair<std::string, std::string>> XInputSource::EnumerateDevices()
@@ -513,7 +549,7 @@ void XInputSource::CheckForStateChanges(u32 index, const XINPUT_STATE& new_state
 #define CHECK_AXIS(field, axis, min_value, max_value) \
 	if (ogp.field != ngp.field) \
 	{ \
-		InputManager::InvokeEvents(MakeGenericControllerAxisKey(InputSourceType::XInput, index, axis), \
+		InputManager::QueueEvent(MakeGenericControllerAxisKey(InputSourceType::XInput, index, axis), \
 			static_cast<float>(ngp.field) / ((ngp.field < 0) ? min_value : max_value)); \
 	}
 
@@ -540,7 +576,7 @@ void XInputSource::CheckForStateChanges(u32 index, const XINPUT_STATE& new_state
 															s_xinput_generic_binding_button_mapping[button] :
 															GenericInputBinding::Unknown;
 				const float value = ((new_button_bits & button_mask) != 0) ? 1.0f : 0.0f;
-				InputManager::InvokeEvents(MakeGenericControllerButtonKey(InputSourceType::XInput, index, button), value, generic_key);
+				InputManager::QueueEvent(MakeGenericControllerButtonKey(InputSourceType::XInput, index, button), value, generic_key);
 			}
 		}
 	}
@@ -560,14 +596,14 @@ void XInputSource::CheckForStateChangesSCP(u32 index, const SCP_EXTN& new_state)
 #define CHECK_AXIS(field, mult) \
 	if (ogp.field != ngp.field) \
 	{ \
-		InputManager::InvokeEvents(MakeGenericControllerAxisKey(InputSourceType::XInput, index, axis), ngp.field* mult); \
+		InputManager::QueueEvent(MakeGenericControllerAxisKey(InputSourceType::XInput, index, axis), ngp.field* mult); \
 	} \
 	axis++;
 
 #define CHECK_BUTTON(field) \
 	if (ogp.field != ngp.field) \
 	{ \
-		InputManager::InvokeEvents(MakeGenericControllerButtonKey(InputSourceType::XInput, index, button), ngp.field); \
+		InputManager::QueueEvent(MakeGenericControllerButtonKey(InputSourceType::XInput, index, button), ngp.field); \
 	} \
 	button++;
 

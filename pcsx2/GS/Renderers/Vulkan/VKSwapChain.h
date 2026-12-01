@@ -67,6 +67,9 @@ public:
 
 	VkFormat GetTextureFormat() const;
 	VkResult AcquireNextImage();
+	VkResult WaitForPresentFence(u64 timeout);
+	VkFence GetPresentFence() const { return m_present_fence; }
+	void MarkPresentFencePending() { m_present_fence_pending = m_present_fence != VK_NULL_HANDLE; }
 	void ReleaseCurrentImage();
 	void ResetImageAcquireResult();
 
@@ -98,6 +101,8 @@ private:
 
 	VkSurfaceKHR m_surface = VK_NULL_HANDLE;
 	VkSwapchainKHR m_swap_chain = VK_NULL_HANDLE;
+	VkFence m_present_fence = VK_NULL_HANDLE;
+	bool m_present_fence_pending = false;
 
 	std::vector<std::unique_ptr<GSTextureVK>> m_images;
 	std::array<ImageSemaphores, NUM_SEMAPHORES> m_semaphores = {};

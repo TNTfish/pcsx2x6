@@ -283,6 +283,11 @@ void VMManager::ResetResumeTimestamp()
 
 void VMManager::SetState(VMState state)
 {
+	if (state != VMState::Running)
+	{
+		InputManager::ResetCapturedEvents();
+		ACJV::ResetDrumInput();
+	}
 	// Some state transitions aren't valid.
 	const VMState old_state = s_state.load(std::memory_order_acquire);
 	pxAssert(state != VMState::Initializing && state != VMState::Shutdown);
@@ -2033,6 +2038,8 @@ void VMManager::Reset()
 
 	if (!Achievements::ConfirmSystemReset())
 		return;
+	InputManager::ResetCapturedEvents();
+	ACJV::ResetDrumInput();
 
 	// Re-enforce hardcode mode constraints if we're now enabling it.
 	if (!GSDumpReplayer::IsReplayingDump() && Achievements::ResetHardcoreMode(false))
@@ -2157,6 +2164,8 @@ bool VMManager::DoLoadState(const char* filename, Error* error)
 	}
 
 	Host::OnSaveStateLoading(filename);
+	InputManager::ResetCapturedEvents();
+	ACJV::ResetDrumInput();
 
 	if (!SaveState_UnzipFromDisk(filename, error))
 		return false;
@@ -3170,6 +3179,7 @@ void VMManager::Internal::EntryPointCompilingOnCPUThread()
 
 void VMManager::Internal::VSyncOnCPUThread()
 {
+	ACJV::AdvanceInputFrame();
 	Pad::UpdateMacroButtons();
 
 	Patch::ApplyVsyncPatches();

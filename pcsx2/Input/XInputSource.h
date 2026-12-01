@@ -4,6 +4,8 @@
 #pragma once
 
 #include "Input/InputSource.h"
+#include "Input/InputEventQueue.h"
+#include "Input/InputPollingThread.h"
 
 #include "common/RedtapeWindows.h"
 
@@ -78,6 +80,8 @@ public:
 	bool IsInitialized() override;
 
 	void PollEvents() override;
+	void DrainCapturedEvents() override;
+	void ResetCapturedEvents() override;
 	std::vector<std::pair<std::string, std::string>> EnumerateDevices() override;
 	std::vector<InputBindingKey> EnumerateMotors() override;
 	bool GetGenericBindingMapping(const std::string_view device, InputManager::GenericInputBindingMapping* mapping) override;
@@ -90,6 +94,22 @@ public:
 	TinyString ConvertKeyToIcon(InputBindingKey key) override;
 
 private:
+	struct CapturedState
+	{
+		u32 index = 0;
+		DWORD result = ERROR_DEVICE_NOT_CONNECTED;
+		bool extended = false;
+		XINPUT_STATE state{};
+		SCP_EXTN scp{};
+	};
+	void CaptureStates();
+	void DrainStates(bool allow_device_changes);
+	InputEventQueue<CapturedState, 1024> m_captured_states;
+	std::array<CapturedState, NUM_CONTROLLERS> m_last_captured_states{};
+	std::array<std::chrono::steady_clock::time_point, NUM_CONTROLLERS> m_next_probe{};
+	InputPollingThread m_polling_thread;
+	u64 m_seen_dropped_states = 0;
+
 	struct ControllerData
 	{
 		union

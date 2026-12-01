@@ -279,6 +279,7 @@ private:
 
 	std::array<FrameResources, NUM_COMMAND_BUFFERS> m_frame_resources;
 	u64 m_next_fence_counter = 1;
+	u64 m_last_present_fence_counter = 0;
 	u64 m_completed_fence_counter = 0;
 	u32 m_current_frame = 0;
 

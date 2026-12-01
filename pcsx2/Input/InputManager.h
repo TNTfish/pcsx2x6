@@ -263,6 +263,11 @@ namespace InputManager
 
 	/// Polls input sources for events (e.g. external controllers).
 	void PollSources();
+	void QueueEvent(InputBindingKey key, float value, GenericInputBinding generic_key = GenericInputBinding::Unknown);
+	void QueueSourceReset(InputBindingKey key);
+	void SetKeyboardCaptureFocus(bool focused);
+	void DrainCapturedEvents();
+	void ResetCapturedEvents();
 
 	/// Returns true if any bindings exist for the specified key.
 	/// Can be safely called on another thread.

@@ -98,6 +98,9 @@ std::vector<AudioStream::DeviceInfo> AudioStream::GetOutputDevices(AudioBackend 
 		case AudioBackend::Cubeb:
 			ret = GetCubebOutputDevices(driver);
 			break;
+		case AudioBackend::ASIO:
+			ret = GetASIOOutputDevices();
+			break;
 
 		default:
 			break;
@@ -120,6 +123,8 @@ std::unique_ptr<AudioStream> AudioStream::CreateStream(AudioBackend backend, u32
 
 		case AudioBackend::SDL:
 			return CreateSDLAudioStream(sample_rate, parameters, sync_mode, error);
+		case AudioBackend::ASIO:
+			return CreateASIOAudioStream(sample_rate, parameters, device_name, sync_mode, error);
 
 		case AudioBackend::Null:
 			return CreateNullStream(sample_rate, parameters.buffer_ms);
@@ -156,11 +161,13 @@ static constexpr const std::array s_backend_names = {
 	"Null",
 	"Cubeb",
 	"SDL",
+	"ASIO",
 };
 static constexpr const std::array s_backend_display_names = {
 	TRANSLATE_NOOP("AudioStream", "Null (No Output)"),
 	TRANSLATE_NOOP("AudioStream", "Cubeb"),
 	TRANSLATE_NOOP("AudioStream", "SDL"),
+	TRANSLATE_NOOP("AudioStream", "ASIO (PortAudio)"),
 };
 
 std::optional<AudioBackend> AudioStream::ParseBackendName(const char* str)
@@ -237,7 +244,9 @@ u32 AudioStream::GetBufferedFramesRelaxed() const
 void AudioStream::ReadFrames(SampleType* samples, u32 num_frames)
 {
 	m_callback_frames.store(num_frames, std::memory_order_relaxed);
-	const u32 available_frames = GetBufferedFramesRelaxed();
+	const u32 read_position = m_rpos.load(std::memory_order_relaxed);
+	const u32 write_position = m_wpos.load(std::memory_order_acquire);
+	const u32 available_frames = (write_position + m_buffer_size - read_position) % m_buffer_size;
 	u32 frames_to_read = num_frames;
 	u32 silence_frames = 0;
 
@@ -298,7 +307,7 @@ void AudioStream::ReadFrames(SampleType* samples, u32 num_frames)
 
 	if (silence_frames > 0)
 	{
-		if (frames_to_read > 0)
+		if (frames_to_read > 0 && m_allow_underrun_stretch && m_sync_mode != AudioSynchronizationMode::LowLatency)
 		{
 			// super basic resampler - spread the input samples evenly across the output samples. will sound like ass and have
 			// aliasing, but better than popping by inserting silence.
@@ -350,7 +359,9 @@ void AudioStream::StereoSampleReaderImpl(SampleType* dest, const SampleType* src
 
 void AudioStream::InternalWriteFrames(const SampleType* data, u32 num_frames)
 {
-	const u32 free = m_buffer_size - GetBufferedFramesRelaxed();
+	const u32 write_position = m_wpos.load(std::memory_order_relaxed);
+	const u32 read_position = m_rpos.load(std::memory_order_acquire);
+	const u32 free = m_buffer_size - ((write_position + m_buffer_size - read_position) % m_buffer_size);
 	if (free <= num_frames)
 	{
 		if (IsStretchEnabled())
@@ -361,8 +372,8 @@ void AudioStream::InternalWriteFrames(const SampleType* data, u32 num_frames)
 		{
 			m_discontinuity_count.fetch_add(1, std::memory_order_relaxed);
 			LOG_UNDERRUN("Buffer overrun, chunk dropped");
-			return;
 		}
+		return;
 	}
 
 	u32 wpos = m_wpos.load(std::memory_order_acquire);
@@ -1003,14 +1014,11 @@ void AudioStream::StretchOverrun()
 	// Produced more frames than can fit in the buffer.
 	m_stretch_reset++;
 	m_discontinuity_count.fetch_add(1, std::memory_order_relaxed);
-
-	// Drop two packets to give the time stretcher a bit more time to slow things down.
-	const u32 discard = CHUNK_SIZE * 2;
-	m_rpos.store((m_rpos.load(std::memory_order_acquire) + discard) % m_buffer_size, std::memory_order_release);
 }
 
 void AudioStreamParameters::LoadSave(SettingsWrapper& wrap, const char* section)
 {
+	asio_buffer_frames = static_cast<u16>(std::clamp<int>(wrap.EntryBitfield(section, "ASIOBufferFrames", asio_buffer_frames, DEFAULT_ASIO_BUFFER_FRAMES), 0, 2048));
 	wrap.EnumEntry(section, "ExpansionMode", expansion_mode, &AudioStream::ParseExpansionMode, &AudioStream::GetExpansionModeName, DEFAULT_EXPANSION_MODE);
 	buffer_ms = static_cast<u16>(std::clamp<int>(wrap.EntryBitfield(section, "BufferMS", buffer_ms, DEFAULT_BUFFER_MS), 0, std::numeric_limits<u16>::max()));
 	low_latency_buffer_ms = static_cast<u16>(std::clamp<int>(wrap.EntryBitfield(section, "LowLatencyBufferMS",

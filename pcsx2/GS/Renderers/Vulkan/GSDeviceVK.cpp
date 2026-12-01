@@ -1291,13 +1291,19 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 
 	if (present_swap_chain)
 	{
-		const VkPresentInfoKHR present_info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1,
+		const VkFence present_fence = present_swap_chain->GetPresentFence();
+		const VkSwapchainPresentFenceInfoKHR fence_info{VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR, nullptr, 1, &present_fence};
+		const VkPresentInfoKHR present_info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+			present_fence != VK_NULL_HANDLE ? &fence_info : nullptr, 1,
 			present_swap_chain->GetRenderingFinishedSemaphorePtr(), 1, present_swap_chain->GetSwapChainPtr(),
 			present_swap_chain->GetCurrentImageIndexPtr(), nullptr};
 
 		present_swap_chain->ResetImageAcquireResult();
 
 		res = vkQueuePresentKHR(m_present_queue, &present_info);
+		if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_OUT_OF_DATE_KHR ||
+			res == VK_ERROR_SURFACE_LOST_KHR || res == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT)
+			present_swap_chain->MarkPresentFencePending();
 		if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
 		{
 			// VK_ERROR_OUT_OF_DATE_KHR is not fatal, just means we need to recreate our swap chain.
@@ -1310,10 +1316,6 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 			return;
 		}
 
-		// Grab the next image as soon as possible, that way we spend less time blocked on the next
-		// submission. Don't care if it fails, we'll deal with that at the presentation call site.
-		// Credit to dxvk for the idea.
-		present_swap_chain->AcquireNextImage();
 	}
 }
 
@@ -2352,6 +2354,8 @@ void GSDeviceVK::SetVSyncMode(GSVSyncMode mode, bool allow_present_throttle)
 GSDevice::PresentResult GSDeviceVK::BeginPresent(bool frame_skip)
 {
 	EndRenderPass();
+	if (!m_last_submit_failed && m_last_present_fence_counter != 0)
+		WaitForFenceCounter(m_last_present_fence_counter);
 
 	// Check if the device was lost.
 	if (m_last_submit_failed)
@@ -2367,7 +2371,15 @@ GSDevice::PresentResult GSDeviceVK::BeginPresent(bool frame_skip)
 		return PresentResult::FrameSkipped;
 	}
 
-	VkResult res = m_resize_requested ? VK_ERROR_OUT_OF_DATE_KHR : m_swap_chain->AcquireNextImage();
+	VkResult res = m_swap_chain->WaitForPresentFence(100000000);
+	if (res == VK_TIMEOUT)
+	{
+		ExecuteCommandBuffer(false);
+		return PresentResult::FrameSkipped;
+	}
+	if (res != VK_SUCCESS)
+		return PresentResult::DeviceLost;
+	res = m_resize_requested ? VK_ERROR_OUT_OF_DATE_KHR : m_swap_chain->AcquireNextImage();
 	if (res != VK_SUCCESS)
 	{
 		m_swap_chain->ReleaseCurrentImage();
@@ -2447,7 +2459,10 @@ void GSDeviceVK::EndPresent()
 	m_swap_chain->GetCurrentTexture()->TransitionToLayout(cmdbuffer, GSTextureVK::Layout::PresentSrc);
 	g_perfmon.Put(GSPerfMon::RenderPasses, 1);
 
+	const u64 present_fence_counter = GetCurrentFenceCounter();
 	SubmitCommandBuffer(m_swap_chain.get());
+	if (!m_last_submit_failed)
+		m_last_present_fence_counter = present_fence_counter;
 	MoveToNextCommandBuffer();
 
 	InvalidateCachedState();

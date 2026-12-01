@@ -446,6 +446,16 @@ bool VKSwapChain::CreateSwapChain()
 
 	// Get and create images.
 	pxAssert(m_images.empty());
+	if (GSDeviceVK::GetInstance()->GetOptionalExtensions().vk_swapchain_maintenance1)
+	{
+		const VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
+		res = vkCreateFence(GSDeviceVK::GetInstance()->GetDevice(), &fence_info, nullptr, &m_present_fence);
+		if (res != VK_SUCCESS)
+		{
+			LOG_VULKAN_ERROR(res, "vkCreateFence for presentation failed: ");
+			return false;
+		}
+	}
 
 	res = vkGetSwapchainImagesKHR(GSDeviceVK::GetInstance()->GetDevice(), m_swap_chain, &image_count, nullptr);
 	if (res != VK_SUCCESS)
@@ -501,6 +511,12 @@ bool VKSwapChain::CreateSwapChain()
 
 void VKSwapChain::DestroySwapChainImages()
 {
+	WaitForPresentFence(UINT64_MAX);
+	if (m_present_fence != VK_NULL_HANDLE)
+	{
+		vkDestroyFence(GSDeviceVK::GetInstance()->GetDevice(), m_present_fence, nullptr);
+		m_present_fence = VK_NULL_HANDLE;
+	}
 	for (auto& it : m_images)
 	{
 		// don't defer view destruction, images are no longer valid
@@ -555,6 +571,22 @@ VkResult VKSwapChain::AcquireNextImage()
 		m_semaphores[m_current_semaphore].available_semaphore, VK_NULL_HANDLE, &m_current_image);
 	m_image_acquire_result = res;
 	return res;
+}
+
+VkResult VKSwapChain::WaitForPresentFence(u64 timeout)
+{
+	if (!m_present_fence_pending)
+		return VK_SUCCESS;
+	const VkDevice device = GSDeviceVK::GetInstance()->GetDevice();
+	const VkResult result = vkWaitForFences(device, 1, &m_present_fence, VK_TRUE, timeout);
+	if (result == VK_SUCCESS)
+	{
+		m_present_fence_pending = false;
+		return vkResetFences(device, 1, &m_present_fence);
+	}
+	if (result == VK_ERROR_DEVICE_LOST)
+		m_present_fence_pending = false;
+	return result;
 }
 
 void VKSwapChain::ReleaseCurrentImage()

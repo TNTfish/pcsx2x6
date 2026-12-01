@@ -31,6 +31,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
+	  <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(SolutionDir)3rdparty\portaudio\include</AdditionalIncludeDirectories>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(DepsIncludeDir)\plutovg;$(DepsIncludeDir)\plutosvg</AdditionalIncludeDirectories>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(DepsIncludeDir)\SDL3</AdditionalIncludeDirectories>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(DepsIncludeDir)\freetype2</AdditionalIncludeDirectories>
@@ -262,6 +263,7 @@
     <ClCompile Include="Host\AudioRateController.cpp" />
     <ClCompile Include="Host\AudioRateResampler.cpp" />
     <ClCompile Include="Host\AudioStream.cpp" />
+	<ClCompile Include="Host\ASIOAudioStream.cpp" />
     <ClCompile Include="Host\CubebAudioStream.cpp" />
     <ClCompile Include="Host\SDLAudioStream.cpp" />
     <ClCompile Include="Hotkeys.cpp" />
@@ -714,6 +716,13 @@
     <ClInclude Include="Host\AudioRateController.h" />
     <ClInclude Include="Host\AudioRateResampler.h" />
     <ClInclude Include="Host\AudioStream.h" />
+	<ClInclude Include="Host\ASIOBufferSize.h" />
+	<ClInclude Include="Host\AudioControlThread.h" />
+	<ClInclude Include="Host\AudioDeviceResampler.h" />
+	<ClInclude Include="DEV9\JVSPulseLatch.h" />
+	<ClInclude Include="Input\InputEventQueue.h" />
+	<ClInclude Include="Input\InputPollingThread.h" />
+	<ClInclude Include="Input\RawKeyboardInput.h" />
     <ClInclude Include="Host\AudioStreamTypes.h" />
     <ClInclude Include="ImGui\FullscreenUI.h" />
     <ClInclude Include="ImGui\FullscreenUI_Internal.h" />

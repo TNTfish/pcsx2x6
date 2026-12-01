@@ -850,7 +850,7 @@ struct Pcsx2Config
 			};
 		};
 
-		int VsyncQueueSize = 2;
+		int VsyncQueueSize = 1;
 
 		float FramerateNTSC = DEFAULT_FRAME_RATE_NTSC;
 		float FrameratePAL = DEFAULT_FRAME_RATE_PAL;
@@ -982,7 +982,7 @@ struct Pcsx2Config
 
 		static constexpr s32 MAX_VOLUME = 200;
 		static constexpr AudioBackend DEFAULT_BACKEND = AudioBackend::Cubeb;
-		static constexpr SPU2SyncMode DEFAULT_SYNC_MODE = SPU2SyncMode::TimeStretch;
+		static constexpr SPU2SyncMode DEFAULT_SYNC_MODE = SPU2SyncMode::LowLatency;
 
 		static std::optional<SPU2SyncMode> ParseSyncMode(const char* str);
 		static const char* GetSyncModeName(SPU2SyncMode backend);

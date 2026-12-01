@@ -1461,6 +1461,9 @@
     <ClCompile Include="Host\CubebAudioStream.cpp">
       <Filter>Misc\Host</Filter>
     </ClCompile>
+	<ClCompile Include="Host\ASIOAudioStream.cpp">
+	  <Filter>Host</Filter>
+	</ClCompile>
     <ClCompile Include="CDVD\FlatFileReader.cpp">
       <Filter>System\ISO</Filter>
     </ClCompile>

@@ -842,10 +842,14 @@ set(pcsx2HostSources
 	Host/AudioRateController.cpp
 	Host/AudioRateResampler.cpp
 	Host/AudioStream.cpp
+	Host/ASIOAudioStream.cpp
 	Host/CubebAudioStream.cpp
 	Host/SDLAudioStream.cpp)
 
 set(pcsx2HostHeaders
+	Host/ASIOBufferSize.h
+	Host/AudioControlThread.h
+	Host/AudioDeviceResampler.h
 	Host/AudioRateController.h
 	Host/AudioRateResampler.h
 	Host/AudioStream.h
@@ -874,6 +878,10 @@ set(pcsx2InputSources
 	Input/SDLInputSource.cpp
 )
 set(pcsx2InputHeaders
+	DEV9/JVSPulseLatch.h
+	Input/InputEventQueue.h
+	Input/InputPollingThread.h
+	Input/RawKeyboardInput.h
 	Input/InputManager.h
 	Input/InputSource.h
 	Input/SDLInputSource.h
@@ -1227,6 +1235,7 @@ if(ARCH_X86)
 	target_compile_definitions(PCSX2_FLAGS INTERFACE XBYAK_NO_EXCEPTION)
 endif()
 target_include_directories(PCSX2_FLAGS INTERFACE
+	"${CMAKE_SOURCE_DIR}/3rdparty/portaudio/include"
 	"${CMAKE_CURRENT_SOURCE_DIR}"
 	"${CMAKE_BINARY_DIR}/pcsx2"
 	"${CMAKE_BINARY_DIR}/common/include"

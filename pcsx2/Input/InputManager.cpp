@@ -5,8 +5,10 @@
 #include "ImGui/ImGuiManager.h"
 #include "Input/InputManager.h"
 #include "Input/InputSource.h"
+#include "Input/InputEventQueue.h"
 #ifdef _WIN32
 #include "Input/RawInputSource.h"
+#include "Input/RawKeyboardInput.h"
 #elif defined(__linux__)
 #include "Input/EvdevInputSource.h"
 #endif
@@ -31,6 +33,7 @@
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -69,7 +72,35 @@ struct InputBinding
 	u8 num_keys = 0;
 	u8 full_mask = 0;
 	u8 current_mask = 0;
+	bool drum = false;
 };
+
+enum class InputDispatch
+{
+	All,
+	Drum,
+	Other,
+};
+
+struct CapturedInputEvent
+{
+	InputBindingKey key;
+	float value;
+	GenericInputBinding generic_key;
+	bool skip_button_handlers = false;
+	bool reset_source = false;
+	bool raw_keyboard = false;
+	bool skip_drum = false;
+};
+
+static InputEventQueue<CapturedInputEvent, 4096> s_captured_events;
+static InputEventQueue<CapturedInputEvent, 4096> s_deferred_events;
+static bool s_adding_drum_bindings = false;
+static std::atomic<bool> s_capture_overflow{false};
+static bool s_reset_all_bindings = false;
+#ifdef _WIN32
+static RawKeyboardInput s_raw_keyboard;
+#endif
 
 struct PadVibrationBinding
 {
@@ -122,7 +153,7 @@ namespace InputManager
 
 	static bool DoEventHook(InputBindingKey key, float value);
 	static bool PreprocessEvent(InputBindingKey key, float value, GenericInputBinding generic_key);
-	static bool ProcessEvent(InputBindingKey key, float value, bool skip_button_handlers);
+	static bool ProcessEvent(InputBindingKey key, float value, bool skip_button_handlers, InputDispatch dispatch = InputDispatch::All);
 
 	template <typename T>
 	static void UpdateInputSourceState(SettingsInterface& si, std::unique_lock<std::mutex>& settings_lock, InputSourceType type);
@@ -136,6 +167,32 @@ namespace InputManager
 using BindingMap = std::unordered_multimap<InputBindingKey, std::shared_ptr<InputBinding>, InputBindingKeyHash>;
 using VibrationBindingArray = std::vector<PadVibrationBinding>;
 static BindingMap s_binding_map;
+
+static void ResetBindingState(bool drums, const InputBindingKey* source = nullptr)
+{
+	std::vector<std::shared_ptr<InputBinding>> bindings;
+	std::unordered_set<InputBinding*> visited;
+	for (const auto& [key, binding] : s_binding_map)
+	{
+		if (binding->drum != drums || (source && (key.source_type != source->source_type || key.source_index != source->source_index)))
+			continue;
+		if (visited.insert(binding.get()).second)
+			bindings.push_back(binding);
+	}
+	for (const auto& binding : bindings)
+	{
+		if (InputManager::IsAxisHandler(binding->handler))
+		{
+			for (u32 index = 0; index < binding->num_keys; index++)
+				std::get<InputAxisEventHandler>(binding->handler)(binding->keys[index], 0.0f);
+		}
+		else if (binding->current_mask == binding->full_mask)
+		{
+			std::get<InputButtonEventHandler>(binding->handler)(-1);
+		}
+		binding->current_mask = 0;
+	}
+}
 static VibrationBindingArray s_pad_vibration_array;
 static std::mutex s_binding_map_write_lock;
 
@@ -579,6 +636,7 @@ std::shared_ptr<InputBinding> InputManager::AddBinding(const std::string_view bi
 		{
 			ibinding = std::make_shared<InputBinding>();
 			ibinding->handler = handler;
+			ibinding->drum = s_adding_drum_bindings;
 		}
 
 		if (ibinding->num_keys == MAX_KEYS_PER_BINDING)
@@ -882,6 +940,7 @@ void InputManager::AddHotkeyBindings(SettingsInterface& si, bool is_profile)
 
 void InputManager::AddJVSBindings(SettingsInterface& si, bool is_profile)
 {
+	ACJV::SetDrumPulseFrames(si.GetUIntValue(ACJV::CONFIG_SECTION, "DrumPulseFrames", 1));
 	for (const InputBindingInfo& bi : ACJV::GetDIPSwitchBindings())
 	{
 		const std::vector<std::string> bindings(si.GetStringList(ACJV::CONFIG_SECTION, bi.name));
@@ -1015,16 +1074,27 @@ void InputManager::AddJVSBindings(SettingsInterface& si, bool is_profile)
 	}
 
 	// Taiko drum sensors (button press -> above-threshold hit on a JVS analog channel)
+	s_adding_drum_bindings = true;
 	for (const InputBindingInfo& bi : ACJV::GetDrumBindings())
 	{
 		const std::vector<std::string> bindings(si.GetStringList(ACJV::CONFIG_SECTION, bi.name));
 		if (bindings.empty())
 			continue;
 
-		AddBindings(bindings, InputAxisEventHandler{[channel = static_cast<u32>(bi.bind_index)](InputBindingKey key, float value) {
-			ACJV::SetDrumHit(channel, value > 0.5f);
+		auto pressed_keys = std::make_shared<std::unordered_set<u64>>();
+		AddBindings(bindings, InputAxisEventHandler{[channel = static_cast<u32>(bi.bind_index), pressed_keys](InputBindingKey key, float value) {
+			if (value > 0.5f)
+			{
+				if (pressed_keys->insert(key.MaskDirection().bits).second && VMManager::GetState() == VMState::Running)
+					ACJV::QueueDrumHit(channel);
+			}
+			else
+			{
+				pressed_keys->erase(key.MaskDirection().bits);
+			}
 		}}, bi.bind_type, si, ACJV::CONFIG_SECTION, bi.name, is_profile);
 	}
+	s_adding_drum_bindings = false;
 
 	// Touch panel: press bind + relative-aim axes + crosshair
 	{
@@ -1288,7 +1358,7 @@ bool InputManager::InvokeEvents(InputBindingKey key, float value, GenericInputBi
 	return ProcessEvent(key, value, skip_button_handlers);
 }
 
-bool InputManager::ProcessEvent(InputBindingKey key, float value, bool skip_button_handlers)
+bool InputManager::ProcessEvent(InputBindingKey key, float value, bool skip_button_handlers, InputDispatch dispatch)
 {
 	// find all the bindings associated with this key
 	const InputBindingKey masked_key = key.MaskDirection();
@@ -1301,6 +1371,8 @@ bool InputManager::ProcessEvent(InputBindingKey key, float value, bool skip_butt
 	for (auto it = range.first; it != range.second; ++it)
 	{
 		InputBinding* binding = it->second.get();
+		if ((dispatch == InputDispatch::Drum && !binding->drum) || (dispatch == InputDispatch::Other && binding->drum))
+			continue;
 
 		// find the key which matches us
 		for (u32 i = 0; i < binding->num_keys; i++)
@@ -1417,7 +1489,7 @@ void InputManager::ClearBindStateFromSource(InputBindingKey key)
 			if (binding->keys[i].MaskDirection() != match_key)
 				continue;
 
-			std::get<InputAxisEventHandler>(binding->handler)(key, 0.0f);
+			std::get<InputAxisEventHandler>(binding->handler)(binding->keys[i], 0.0f);
 			break;
 		}
 	}
@@ -1640,6 +1712,7 @@ void InputManager::OnInputDeviceConnected(const std::string_view identifier, con
 
 void InputManager::OnInputDeviceDisconnected(const InputBindingKey key, const std::string_view identifier)
 {
+	QueueSourceReset(key);
 	if (VMManager::HasValidVM())
 		USB::InputDeviceDisconnected(identifier);
 
@@ -1812,6 +1885,8 @@ bool InputManager::DoEventHook(InputBindingKey key, float value)
 
 void InputManager::ReloadBindings(SettingsInterface& si, SettingsInterface& binding_si, SettingsInterface& hotkey_binding_si, bool is_binding_profile, bool is_hotkey_profile)
 {
+	ResetCapturedEvents();
+	ACJV::ResetDrumInput();
 	PauseVibration();
 
 	std::unique_lock lock(s_binding_map_write_lock);
@@ -1891,6 +1966,9 @@ bool InputManager::ReloadDevices()
 
 void InputManager::CloseSources()
 {
+#ifdef _WIN32
+	s_raw_keyboard.Stop();
+#endif
 	for (u32 i = FIRST_EXTERNAL_INPUT_SOURCE; i < LAST_EXTERNAL_INPUT_SOURCE; i++)
 	{
 		if (s_input_sources[i] && s_input_sources[i]->IsInitialized())
@@ -1908,11 +1986,105 @@ void InputManager::PollSources()
 		if (s_input_sources[i]->IsInitialized())
 			s_input_sources[i]->PollEvents();
 	}
+	DrainCapturedEvents();
+	if (s_reset_all_bindings)
+	{
+		s_reset_all_bindings = false;
+		ResetBindingState(false);
+	}
+	CapturedInputEvent event;
+	for (u32 count = 0; count < 4096 && s_deferred_events.Pop(event); count++)
+	{
+		if (event.reset_source)
+			ResetBindingState(false, &event.key);
+		else
+			ProcessEvent(event.key, event.value, event.skip_button_handlers, InputDispatch::Other);
+	}
 
 	GenerateRelativeMouseEvents();
 
 	if (VMManager::GetState() == VMState::Running && !s_pad_vibration_array.empty())
 		UpdateContinuedVibration();
+}
+
+void InputManager::QueueEvent(InputBindingKey key, float value, GenericInputBinding generic_key)
+{
+	CapturedInputEvent event{key, value, generic_key};
+#ifdef _WIN32
+	event.skip_drum = key.source_type == InputSourceType::Keyboard && s_raw_keyboard.CapturesKey(key.data);
+#endif
+	if (!s_captured_events.Push(event))
+		s_capture_overflow.store(true, std::memory_order_release);
+}
+
+void InputManager::QueueSourceReset(InputBindingKey key)
+{
+	if (!s_captured_events.Push({key, 0.0f, GenericInputBinding::Unknown, false, true}))
+		s_capture_overflow.store(true, std::memory_order_release);
+}
+
+void InputManager::SetKeyboardCaptureFocus(bool focused)
+{
+#ifdef _WIN32
+	s_raw_keyboard.SetFocused(focused);
+#endif
+}
+
+void InputManager::DrainCapturedEvents()
+{
+	if (s_capture_overflow.exchange(false, std::memory_order_acq_rel))
+	{
+		WARNING_LOG("Input queue overflow: captured={}, deferred={}; releasing bindings", s_captured_events.GetDroppedEvents(), s_deferred_events.GetDroppedEvents());
+		s_captured_events.Clear();
+		s_deferred_events.Clear();
+		ResetBindingState(true);
+		ACJV::ResetDrumInput();
+		s_reset_all_bindings = true;
+	}
+	for (u32 index = FIRST_EXTERNAL_INPUT_SOURCE; index < LAST_EXTERNAL_INPUT_SOURCE; index++)
+	{
+		if (s_input_sources[index] && s_input_sources[index]->IsInitialized())
+			s_input_sources[index]->DrainCapturedEvents();
+	}
+
+	CapturedInputEvent event;
+	for (u32 count = 0; count < 4096 && s_captured_events.Pop(event); count++)
+	{
+		if (event.reset_source)
+		{
+			ResetBindingState(true, &event.key);
+			ACJV::ResetDrumInput();
+			if (!s_deferred_events.Push(event))
+				s_capture_overflow.store(true, std::memory_order_release);
+			continue;
+		}
+		if (event.raw_keyboard)
+		{
+			if (event.value == 0.0f || (VMManager::GetState() == VMState::Running && !ImGuiManager::WantsTextInput()))
+				ProcessEvent(event.key, event.value, false, InputDispatch::Drum);
+			continue;
+		}
+		if (DoEventHook(event.key, event.value))
+			continue;
+		event.skip_button_handlers = PreprocessEvent(event.key, event.value, event.generic_key);
+		if (!event.skip_drum)
+			ProcessEvent(event.key, event.value, event.skip_button_handlers, InputDispatch::Drum);
+		if (!s_deferred_events.Push(event))
+			s_capture_overflow.store(true, std::memory_order_release);
+	}
+}
+
+void InputManager::ResetCapturedEvents()
+{
+	s_captured_events.Clear();
+	s_deferred_events.Clear();
+	ResetBindingState(true);
+	s_reset_all_bindings = true;
+	for (u32 index = FIRST_EXTERNAL_INPUT_SOURCE; index < LAST_EXTERNAL_INPUT_SOURCE; index++)
+	{
+		if (s_input_sources[index])
+			s_input_sources[index]->ResetCapturedEvents();
+	}
 }
 
 
@@ -2062,6 +2234,17 @@ void InputManager::UpdateInputSourceState(SettingsInterface& si, std::unique_loc
 
 void InputManager::ReloadSources(SettingsInterface& si, std::unique_lock<std::mutex>& settings_lock)
 {
+#ifdef _WIN32
+	if (!s_raw_keyboard.IsRunning())
+	{
+		const bool keyboard_started = s_raw_keyboard.Start([](unsigned key, bool pressed) {
+			if (!s_captured_events.Push({MakeHostKeyboardKey(key), static_cast<float>(pressed), GenericInputBinding::Unknown, false, false, true}))
+				s_capture_overflow.store(true, std::memory_order_release);
+		}, [] { QueueSourceReset({{.source_type = InputSourceType::Keyboard}}); });
+		if (!keyboard_started)
+			WARNING_LOG("Raw keyboard capture unavailable; using window keyboard events.");
+	}
+#endif
 	UpdateInputSourceState<SDLInputSource>(si, settings_lock, InputSourceType::SDL);
 #ifdef _WIN32
 	UpdateInputSourceState<DInputSource>(si, settings_lock, InputSourceType::DInput);

@@ -27,6 +27,8 @@ public:
 	virtual bool IsInitialized() = 0;
 
 	virtual void PollEvents() = 0;
+	virtual void DrainCapturedEvents() {}
+	virtual void ResetCapturedEvents() {}
 
 	/// InputBinding functions can be called while uninitialized
 	virtual std::optional<InputBindingKey> ParseKeyString(const std::string_view device, const std::string_view binding) = 0;

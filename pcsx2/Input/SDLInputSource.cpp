@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "Config.h"
+#include "DEV9/ACJV.h"
 #include "Input/SDLInputSource.h"
 #include "Input/InputManager.h"
 #include "Host.h"
@@ -671,6 +672,16 @@ bool SDLInputSource::InitializeSubsystem()
 
 	// we should open the controllers as the connected events come in, so no need to do any more here
 	m_sdl_subsystem_initialized = true;
+	SDL_Event initial_event;
+	while (SDL_PollEvent(&initial_event))
+		ProcessSDLEvent(&initial_event);
+	if (!SDL_AddEventWatch(&SDLInputSource::CaptureEvent, this))
+	{
+		Console.Error("SDLInputSource: Failed to install input event watch: %s", SDL_GetError());
+		ShutdownSubsystem();
+		return false;
+	}
+	m_polling_thread.Start([] { SDL_UpdateGamepads(); });
 
 	int count;
 	char** mappings = SDL_GetGamepadMappings(&count);
@@ -687,6 +698,10 @@ bool SDLInputSource::InitializeSubsystem()
 
 void SDLInputSource::ShutdownSubsystem()
 {
+	m_polling_thread.Stop();
+	if (m_sdl_subsystem_initialized)
+		SDL_RemoveEventWatch(&SDLInputSource::CaptureEvent, this);
+	m_captured_events.Clear();
 	while (!m_controllers.empty())
 		CloseDevice(m_controllers.begin()->joystick_id);
 
@@ -703,10 +718,81 @@ void SDLInputSource::PollEvents()
 	{
 		SDL_Event ev;
 		if (SDL_PollEvent(&ev))
-			ProcessSDLEvent(&ev);
+		{
+			if (!IsCapturedEvent(ev))
+				ProcessSDLEvent(&ev);
+		}
 		else
 			break;
 	}
+	DrainEvents(true);
+}
+
+bool SDLInputSource::IsDeviceEvent(const SDL_Event& event)
+{
+	return event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED ||
+		event.type == SDL_EVENT_JOYSTICK_ADDED || event.type == SDL_EVENT_JOYSTICK_REMOVED;
+}
+
+bool SDLInputSource::IsCapturedEvent(const SDL_Event& event)
+{
+	if (IsDeviceEvent(event))
+		return true;
+	switch (event.type)
+	{
+		case SDL_EVENT_JOYSTICK_AXIS_MOTION:
+		case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+		case SDL_EVENT_JOYSTICK_BUTTON_UP:
+		case SDL_EVENT_JOYSTICK_HAT_MOTION:
+		case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+		case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+		case SDL_EVENT_GAMEPAD_BUTTON_UP:
+			return true;
+		default:
+			return false;
+	}
+}
+
+bool SDLCALL SDLInputSource::CaptureEvent(void* userdata, SDL_Event* event)
+{
+	if (IsCapturedEvent(*event))
+		static_cast<SDLInputSource*>(userdata)->m_captured_events.Push(*event);
+	return true;
+}
+
+void SDLInputSource::DrainCapturedEvents()
+{
+	DrainEvents(false);
+}
+
+void SDLInputSource::DrainEvents(bool allow_device_changes)
+{
+	const u64 dropped = m_captured_events.GetDroppedEvents();
+	if (dropped != m_seen_dropped_events)
+	{
+		m_seen_dropped_events = dropped;
+		m_captured_events.DiscardIf([](const SDL_Event& event) { return !IsDeviceEvent(event); });
+		ACJV::ResetDrumInput();
+		for (const ControllerData& controller : m_controllers)
+		{
+			InputManager::QueueSourceReset({{.source_type = InputSourceType::SDL,
+				.source_index = static_cast<u32>(controller.player_id)}});
+		}
+		WARNING_LOG("SDL input capture overflow: {} events dropped", dropped);
+	}
+	SDL_Event event;
+	for (u32 count = 0; count < 4096 && m_captured_events.Peek(event); count++)
+	{
+		if (!allow_device_changes && IsDeviceEvent(event))
+			break;
+		m_captured_events.Pop(event);
+		ProcessSDLEvent(&event);
+	}
+}
+
+void SDLInputSource::ResetCapturedEvents()
+{
+	m_captured_events.DiscardIf([](const SDL_Event& event) { return !IsDeviceEvent(event); });
 }
 
 std::vector<std::pair<std::string, std::string>> SDLInputSource::EnumerateDevices()
@@ -1489,7 +1575,7 @@ bool SDLInputSource::HandleGamepadAxisEvent(const SDL_GamepadAxisEvent* ev)
 		return false;
 
 	const InputBindingKey key(MakeGenericControllerAxisKey(InputSourceType::SDL, it->player_id, ev->axis));
-	InputManager::InvokeEvents(key, NormalizeS16(ev->value));
+	InputManager::QueueEvent(key, NormalizeS16(ev->value));
 	return true;
 }
 
@@ -1503,7 +1589,7 @@ bool SDLInputSource::HandleGamepadButtonEvent(const SDL_GamepadButtonEvent* ev)
 	const GenericInputBinding generic_key = (ev->button < std::size(s_sdl_generic_binding_button_mapping)) ?
 												s_sdl_generic_binding_button_mapping[ev->button] :
 												GenericInputBinding::Unknown;
-	InputManager::InvokeEvents(key, static_cast<float>(ev->down), generic_key);
+	InputManager::QueueEvent(key, static_cast<float>(ev->down), generic_key);
 	return true;
 }
 
@@ -1516,7 +1602,7 @@ bool SDLInputSource::HandleJoystickAxisEvent(const SDL_JoyAxisEvent* ev)
 		return false; // Will get handled by Gamepad event
 	const u32 axis = ev->axis + std::size(s_sdl_axis_setting_names); // Ensure we don't conflict with Gamepad axes
 	const InputBindingKey key(MakeGenericControllerAxisKey(InputSourceType::SDL, it->player_id, axis));
-	InputManager::InvokeEvents(key, NormalizeS16(ev->value));
+	InputManager::QueueEvent(key, NormalizeS16(ev->value));
 	return true;
 }
 
@@ -1529,7 +1615,7 @@ bool SDLInputSource::HandleJoystickButtonEvent(const SDL_JoyButtonEvent* ev)
 		return false; // Will get handled by Gamepad event
 	const u32 button = ev->button + std::size(s_sdl_button_setting_names); // Ensure we don't conflict with Gamepad buttons
 	const InputBindingKey key(MakeGenericControllerButtonKey(InputSourceType::SDL, it->player_id, button));
-	InputManager::InvokeEvents(key, static_cast<float>(ev->down));
+	InputManager::QueueEvent(key, static_cast<float>(ev->down));
 	return true;
 }
 
@@ -1551,7 +1637,7 @@ bool SDLInputSource::HandleJoystickHatEvent(const SDL_JoyHatEvent* ev)
 
 		const InputBindingKey key(
 			MakeGenericControllerHatKey(InputSourceType::SDL, it->player_id, ev->hat, pos, std::size(s_sdl_hat_direction_names)));
-		InputManager::InvokeEvents(key, (last_direction & mask) ? 0.0f : 1.0f);
+		InputManager::QueueEvent(key, (last_direction & mask) ? 0.0f : 1.0f);
 	}
 
 	return true;

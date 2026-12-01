@@ -120,6 +120,7 @@ oprofile_data/
 /out/build/x64-Debug (default)
 CMakeSettings.json
 /ci-artifacts/
+/release-artifacts/
 /out/
 /.cache/
 /bin/utils/system2x6_games

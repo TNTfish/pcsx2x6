@@ -56,6 +56,8 @@ AudioSettingsWidget::AudioSettingsWidget(SettingsWindow* settings_dialog, QWidge
 		AudioStreamParameters::DEFAULT_BUFFER_MS);
 	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_ui.lowLatencyBufferMS, "SPU2/Output", "LowLatencyBufferMS",
 		AudioStreamParameters::DEFAULT_LOW_LATENCY_BUFFER_MS);
+	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_ui.asioBufferFrames, "SPU2/Output", "ASIOBufferFrames",
+		AudioStreamParameters::DEFAULT_ASIO_BUFFER_FRAMES);
 	SettingWidgetBinder::BindWidgetToIntSetting(sif, static_cast<QSlider*>(m_ui.outputLatencyMS), "SPU2/Output", "OutputLatencyMS",
 		AudioStreamParameters::DEFAULT_OUTPUT_LATENCY_MS);
 	connect(m_ui.audioBackend, &QComboBox::currentIndexChanged, this, &AudioSettingsWidget::updateDriverNames);
@@ -284,6 +286,10 @@ void AudioSettingsWidget::onOutputDeviceChanged(int index)
 
 void AudioSettingsWidget::updateLatencyLabel()
 {
+	const bool asio = getEffectiveBackend() == AudioBackend::ASIO;
+	m_ui.asioBufferLabel->setVisible(asio);
+	m_ui.asioBufferFrames->setVisible(asio);
+	m_ui.outputLatencyMS->setEnabled(!asio);
 	const u32 expand_buffer_ms = AudioStream::GetMSForFrames(SPU2::SAMPLE_RATE, getEffectiveExpansionBlockSize());
 	const u32 config_buffer_ms = dialog()->getEffectiveIntValue("SPU2/Output", "BufferMS", AudioStreamParameters::DEFAULT_BUFFER_MS);
 	const u32 config_low_latency_buffer_ms = dialog()->getEffectiveIntValue(
@@ -316,6 +322,13 @@ void AudioSettingsWidget::updateLatencyLabel()
 		m_ui.outputLatencyStatusLabel->hide();
 	}
 	m_ui.outputLatencyMS->setMinimumLatencyMarker(static_cast<int>(minimum_output_latency_ms));
+	if (asio)
+	{
+		m_ui.outputLatencyStatusLabel->setText(tr("ASIO uses the native frame buffer setting. Actual output latency and device sample rate are recorded in the log."));
+		m_ui.outputLatencyStatusLabel->show();
+		m_ui.bufferingLabel->setText(tr("Software target: %1 ms. ASIO driver latency is additional.").arg(selected_buffer_ms + expand_buffer_ms));
+		return;
+	}
 
 	if (expand_buffer_ms > 0)
 	{

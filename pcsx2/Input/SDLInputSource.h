@@ -4,6 +4,8 @@
 #pragma once
 
 #include "Input/InputSource.h"
+#include "Input/InputEventQueue.h"
+#include "Input/InputPollingThread.h"
 
 #include <SDL3/SDL.h>
 
@@ -29,6 +31,8 @@ public:
 	bool IsInitialized() override;
 
 	void PollEvents() override;
+	void DrainCapturedEvents() override;
+	void ResetCapturedEvents() override;
 	std::vector<std::pair<std::string, std::string>> EnumerateDevices() override;
 	std::vector<InputBindingKey> EnumerateMotors() override;
 	bool GetGenericBindingMapping(const std::string_view device, InputManager::GenericInputBindingMapping* mapping) override;
@@ -49,6 +53,14 @@ public:
 	static void ResetRGBForAllPlayers(SettingsInterface& si);
 
 private:
+	void DrainEvents(bool allow_device_changes);
+	static bool IsDeviceEvent(const SDL_Event& event);
+	static bool IsCapturedEvent(const SDL_Event& event);
+	static bool SDLCALL CaptureEvent(void* userdata, SDL_Event* event);
+	InputEventQueue<SDL_Event, 4096> m_captured_events;
+	InputPollingThread m_polling_thread;
+	u64 m_seen_dropped_events = 0;
+
 	struct ControllerData
 	{
 		SDL_Haptic* haptic;

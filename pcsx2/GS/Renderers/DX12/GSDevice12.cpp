@@ -1001,6 +1001,7 @@ bool GSDevice12::CreateSwapChain()
 	swap_chain_desc.BufferCount = GetSwapChainBufferCount();
 	swap_chain_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 	swap_chain_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+	swap_chain_desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 	m_using_allow_tearing = (m_allow_tearing_supported && !m_is_exclusive_fullscreen);
 	if (m_using_allow_tearing)
@@ -1013,7 +1014,7 @@ bool GSDevice12::CreateSwapChain()
 		DXGI_SWAP_CHAIN_DESC1 fs_sd_desc = swap_chain_desc;
 		DXGI_SWAP_CHAIN_FULLSCREEN_DESC fs_desc = {};
 
-		fs_sd_desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+		fs_sd_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
 		fs_sd_desc.Width = fullscreen_mode.Width;
 		fs_sd_desc.Height = fullscreen_mode.Height;
 		fs_desc.RefreshRate = fullscreen_mode.RefreshRate;
@@ -1040,6 +1041,23 @@ bool GSDevice12::CreateSwapChain()
 
 		if (FAILED(hr))
 			Console.Warning("D3D12: Failed to create windowed swap chain.");
+	}
+
+	if (!m_swap_chain)
+		return false;
+	ComPtr<IDXGISwapChain2> latency_swap_chain;
+	hr = m_swap_chain->QueryInterface(IID_PPV_ARGS(latency_swap_chain.put()));
+	if (FAILED(hr) || FAILED(latency_swap_chain->SetMaximumFrameLatency(1)))
+	{
+		Console.Error("D3D12: Failed to limit swap chain frame latency.");
+		DestroySwapChain();
+		return false;
+	}
+	m_frame_latency_waitable.reset(latency_swap_chain->GetFrameLatencyWaitableObject());
+	if (!m_frame_latency_waitable)
+	{
+		DestroySwapChain();
+		return false;
 	}
 
 	// MWA needs to be called on the correct factory.
@@ -1147,6 +1165,7 @@ void GSDevice12::DestroySwapChain()
 		m_swap_chain->SetFullscreenState(FALSE, nullptr);
 
 	m_swap_chain.reset();
+	m_frame_latency_waitable.reset();
 	m_is_exclusive_fullscreen = false;
 }
 
@@ -1225,8 +1244,10 @@ void GSDevice12::ResizeWindow(u32 new_window_width, u32 new_window_height, float
 
 	DestroySwapChainRTVs();
 
-	HRESULT hr = m_swap_chain->ResizeBuffers(
-		0, 0, 0, DXGI_FORMAT_UNKNOWN, m_using_allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+	DXGI_SWAP_CHAIN_DESC1 swap_chain_desc = {};
+	HRESULT hr = m_swap_chain->GetDesc1(&swap_chain_desc);
+	if (SUCCEEDED(hr))
+		hr = m_swap_chain->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, swap_chain_desc.Flags);
 	if (FAILED(hr))
 		Console.Error("D3D12: ResizeBuffers() failed: 0x%08X", hr);
 
@@ -1265,6 +1286,9 @@ GSDevice::PresentResult GSDevice12::BeginPresent(bool frame_skip)
 		Host::RunOnCPUThread([]() { Host::SetFullscreen(false); });
 		return PresentResult::FrameSkipped;
 	}
+
+	if (m_frame_latency_waitable && WaitForSingleObject(m_frame_latency_waitable.get(), 100) != WAIT_OBJECT_0)
+		return PresentResult::FrameSkipped;
 
 	GSTexture12* swap_chain_buf = m_swap_chain_buffers[m_current_swap_chain_buffer].get();
 

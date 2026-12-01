@@ -356,6 +356,7 @@ public:
 private:
 	ComPtr<IDXGIFactory5> m_dxgi_factory;
 	ComPtr<IDXGISwapChain1> m_swap_chain;
+	wil::unique_handle m_frame_latency_waitable;
 	std::vector<std::unique_ptr<GSTexture12>> m_swap_chain_buffers;
 	u32 m_current_swap_chain_buffer = 0;
 

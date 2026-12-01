@@ -387,6 +387,14 @@ void JVSControlsWidget::buildDrumPage()
 	addBindRow(group, sif, g, 2, tr("Don Right (inner, red)"), "P1_DonRight", "P2_DonRight");
 	addBindRow(group, sif, g, 3, tr("Ka Left (outer, blue)"),  "P1_KaLeft",   "P2_KaLeft");
 	addBindRow(group, sif, g, 4, tr("Ka Right (outer, blue)"), "P1_KaRight",  "P2_KaRight");
+	auto* pulse_frames = new QSpinBox(group);
+	pulse_frames->setRange(1, 2);
+	ControllerSettingWidgetBinder::BindWidgetToInputProfileInt(sif, pulse_frames, ACJV::CONFIG_SECTION, "DrumPulseFrames", 1);
+	g->addWidget(new QLabel(tr("Pulse hold (VSync periods)"), group), 5, 0);
+	g->addWidget(pulse_frames, 5, 1);
+	auto* pulse_help = new QLabel(tr("Each hit is queued until JVS reads it. A release frame separates repeated hits. Longer holds reduce the maximum hit rate and can add queueing delay."), group);
+	pulse_help->setWordWrap(true);
+	g->addWidget(pulse_help, 6, 0, 1, 3);
 	g->setColumnStretch(0, 1); // stretch the label column so the binds sit to the right
 
 	QHBoxLayout* row = new QHBoxLayout();

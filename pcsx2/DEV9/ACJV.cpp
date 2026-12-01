@@ -1,8 +1,10 @@
 #include "common/Console.h"
 #include "ACMACROS.h"
 #include "ACJV.h"
+#include "JVSPulseLatch.h"
 #include "ACUART.h"
 #include "Config.h"
+#include "Common.h"
 #include "Host.h"
 #include "Input/InputManager.h"
 #include "ImGui/ImGuiManager.h"
@@ -366,7 +368,9 @@ static u16 m_jvsScreenPosY[JVS_PLAYER_COUNT] = {};
 static float m_jvsLightgunDX[JVS_PLAYER_COUNT] = {-1.0f, -1.0f};  // per-player normalized display X (-1 = off-screen)
 static float m_jvsLightgunDY[JVS_PLAYER_COUNT] = {-1.0f, -1.0f};  // per-player normalized display Y (-1 = off-screen)
 static u16 m_jvsWheelChannels[JVS_WHEEL_CHANNEL_MAX] = {};
-static u16 m_jvsDrumChannels[JVS_DRUM_CHANNEL_MAX] = {};
+static std::array<JVSPulseLatch, JVS_DRUM_CHANNEL_MAX> s_drum_pulses;
+static u64 s_input_frame = 0;
+static u32 s_drum_pulse_frames = 1;
 
 static float m_wheelSteerR = 0.0f; // stick right  -> steering positive
 static float m_wheelSteerL = 0.0f; // stick left   -> steering negative
@@ -568,10 +572,26 @@ void ACJV::SetWheelAxis(u32 axis, float value)
 	}
 }
 
-void ACJV::SetDrumHit(u32 channel, bool pressed)
+void ACJV::QueueDrumHit(u32 channel)
 {
-	if (channel < JVS_DRUM_CHANNEL_MAX)
-		m_jvsDrumChannels[channel] = pressed ? 0xFFFF : 0; // max -> above IN/DAI; big notes (大) emerge from hitting both sides
+	if (channel < JVS_DRUM_CHANNEL_MAX && !s_drum_pulses[channel].Push())
+		WARNING_LOG("JVS drum channel {} queue full: {} hits dropped", channel, s_drum_pulses[channel].GetDroppedHits());
+}
+
+void ACJV::ResetDrumInput()
+{
+	for (JVSPulseLatch& pulse : s_drum_pulses)
+		pulse.Reset();
+}
+
+void ACJV::AdvanceInputFrame()
+{
+	s_input_frame++;
+}
+
+void ACJV::SetDrumPulseFrames(u32 frames)
+{
+	s_drum_pulse_frames = std::clamp(frames, 1u, 2u);
 }
 
 JVS_MODE ACJV::GetMode()
@@ -631,7 +651,7 @@ void ACJV::SetGameId(const std::string& gameid)
 		m_jvsLightgunDY[p] = -1.0f;
 	}
 	std::memset(m_jvsWheelChannels, 0, sizeof(m_jvsWheelChannels));
-	std::memset(m_jvsDrumChannels, 0, sizeof(m_jvsDrumChannels));
+	ResetDrumInput();
 	for (u32 p = 0; p < JVS_PLAYER_COUNT; p++) // clear macro state; InputManager repushes masks on the input reload
 	{
 		m_jvsMacroButtonState[p] = 0;
@@ -1132,6 +1152,12 @@ void do_jvs_packet(const u8* input, u8* output) {
 			inWorkChecksum += channel;
 			inSize--;
 
+			if (m_jvsMode == JVS_MODE::DRUM && channel > JVS_DRUM_CHANNEL_MAX)
+			{
+				(*output++) = 0x02;
+				(*dstSize)++;
+				break;
+			}
 			(*output++) = JVS_CMD_SUCCESS;
 
 			// TC4 reads screen position from analog channels instead of SCREENPOS
@@ -1146,11 +1172,14 @@ void do_jvs_packet(const u8* input, u8* output) {
 			}
 			else if(m_jvsMode == JVS_MODE::DRUM)
 			{
-				JVS_ASSERT(channel == JVS_DRUM_CHANNEL_MAX);
-				for(int i = 0; i < JVS_DRUM_CHANNEL_MAX; i++)
+				InputManager::DrainCapturedEvents();
+				for (u32 channel_index = 0; channel_index < channel; channel_index++)
 				{
-					(*output++) = static_cast<u8>(m_jvsDrumChannels[i] >> 8);
-					(*output++) = static_cast<u8>(m_jvsDrumChannels[i]);
+					const u16 value = channel_index < s_drum_pulses.size() ?
+						s_drum_pulses[channel_index].Sample(s_input_frame, s_drum_pulse_frames, cpuRegs.cycle,
+							static_cast<u64>(PS2CLK) * s_drum_pulse_frames / 60) : 0;
+					(*output++) = static_cast<u8>(value >> 8);
+					(*output++) = static_cast<u8>(value);
 				}
 			}
 			else if(m_jvsMode == JVS_MODE::DRIVE)
